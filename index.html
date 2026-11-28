@@ -3,6 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script>
+(() => {
+  const navigation = performance.getEntriesByType('navigation')[0];
+  if (navigation?.type !== 'reload') return;
+
+  // Restart the walkthrough on refresh. A newly opened section link still works.
+  const canControlRestoration = 'scrollRestoration' in history;
+  if (canControlRestoration) history.scrollRestoration = 'manual';
+
+  if (location.hash) {
+    try {
+      history.replaceState(history.state, '', location.pathname + location.search);
+    } catch {
+      // A restricted preview may block changes to its address.
+    }
+  }
+
+  function returnToReception() {
+    window.scrollTo({top:0, behavior:'instant'});
+  }
+
+  document.addEventListener('DOMContentLoaded', returnToReception, {once:true});
+  window.addEventListener('pageshow', () => {
+    returnToReception();
+    // Safari can apply its saved offset after pageshow.
+    requestAnimationFrame(() => requestAnimationFrame(returnToReception));
+  }, {once:true});
+  window.addEventListener('pagehide', () => {
+    if (canControlRestoration) history.scrollRestoration = 'auto';
+  }, {once:true});
+})();
+</script>
 <title>AWK Family Clinic | Dr. Ammad Waheed Khan, Lahore</title>
 <link rel="icon" href="./favicon.ico?v=2" sizes="any">
 <link rel="icon" href="./awk-clinic-mark.svg" type="image/svg+xml">
@@ -281,7 +313,7 @@ dialog::backdrop{background:#241522c9}body:has(dialog[open]){overflow:hidden}
 </form>
 </dialog>
 <dialog id="tour-viewer" aria-labelledby="tour-title">
-<div class="tour-head"><h2 id="tour-title">Inside the family clinic</h2><button type="button" aria-label="Close clinic tour" data-close autofocus>×</button></div>
+<div class="tour-head"><h2 id="tour-title">Inside the family clinic</h2><button type="button" aria-label="Close clinic tour" data-close>×</button></div>
 <video id="viewer-film" preload="none" muted playsinline aria-label="Walkthrough from reception to the waiting area, exam room, and doctor’s office"></video>
 <div class="tour-controls"><button class="tool-button" id="viewer-play" type="button" disabled>Play</button><label for="viewer-position" class="sr-only">Tour position</label><input type="range" min="0" max="1000" value="0" id="viewer-position" disabled></div>
 <div class="tour-stops" role="group" aria-label="Jump to a room"><button type="button" data-position="0">Reception</button><button type="button" data-position=".16">Waiting area</button><button type="button" data-position=".43">Exam room</button><button type="button" data-position=".72">Back to corridor</button><button type="button" data-position=".96">Doctor’s office</button></div>
