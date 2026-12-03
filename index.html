@@ -237,7 +237,7 @@ dialog::backdrop{background:#241522c9}body:has(dialog[open]){overflow:hidden}
 <header><a class="brand" href="#arrival"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="12" fill="#572739"/><path d="M17 46V33a15 15 0 0 1 30 0v13M24 46h16M32 28v13m-6-6.5h12" fill="none" stroke="#ffdfc8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span><strong>AWK</strong><small>Family Clinic</small></span></a><button type="button" class="menu-toggle" aria-expanded="false" aria-controls="main-links">Menu</button><nav id="main-links" aria-label="Main navigation"><a href="#specialties">Our care</a><a href="#doctor">Meet the doctor</a><a href="#timings">Hours</a><a href="#visit">Visit us</a></nav><a class="cta" href="#book">Book now</a></header>
 <main class="tour">
 <figure class="film-stage" aria-label="Clinic walkthrough">
-<picture><source media="(max-width: 820px) and (orientation: portrait)" srcset="./tour-v2/poster-mobile.webp"><img class="film-poster" src="./tour-v2/poster-desktop.webp" fetchpriority="high" alt="White and burgundy family clinic reception with a curved desk, a silver iMac, and sliding glass doors"></picture>
+<picture><source media="(max-width: 820px) and (orientation: portrait)" srcset="./tour-v3/poster-mobile.webp"><img class="film-poster" src="./tour-v3/poster-desktop.webp" fetchpriority="high" alt="White and burgundy family clinic reception with a curved desk, a silver iMac, and sliding glass doors"></picture>
 <canvas id="clinic-frames" width="960" height="540" aria-hidden="true"></canvas>
 </figure>
 <div class="chapter-scrim" aria-hidden="true"></div>
@@ -344,24 +344,24 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
   let stageHeight = 0;
   let activeSection;
   let scrollFrame = 0;
+  let scrollTimer = 0;
 
-  const frameCount = 275;
-  const framesPerSheet = 6;
-  const columns = 3;
+  const frameCount = 411;
+  const framesPerSheet = 8;
+  const columns = 4;
   const sheets = new Map();
   let variant = '';
   let requestedFrame = 0;
   let animationFrame = 0;
+  let drawTimer = 0;
   let currentFrame = 0;
   let lastTick = 0;
-  let lastDraw = '';
-  let preview;
+  let lastDraw = -1;
 
-  function loadSheet(index, request = true) {
+  function loadSheet(index) {
     if (index < 0 || index >= Math.ceil(frameCount / framesPerSheet)) return null;
     const existing = sheets.get(index);
     if (existing) return existing.ready ? existing.image : null;
-    if (!request) return null;
 
     const image = new Image();
     image.decoding = 'async';
@@ -379,102 +379,68 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
         if (sheets.get(index) === sheet) sheets.delete(index);
       }, 1500);
     };
-    image.src = './tour-v2/' + variant + '-' + index + '.webp';
-    return null;
-  }
-
-  function loadPreview() {
-    if (preview) return preview.ready ? preview.image : null;
-    const image = new Image();
-    image.decoding = 'async';
-    const current = {image, ready:false};
-    preview = current;
-    image.onload = () => {
-      if (preview !== current) return;
-      current.ready = true;
-      queueDraw();
-    };
-    image.src = './tour-v2/' + variant + '-motion.webp';
+    image.src = './tour-v3/' + variant + '-' + index + '.webp';
     return null;
   }
 
   function queueDraw() {
     if (!animationFrame && context && !reducedMotion.matches && requestedFrame > 0) {
       animationFrame = requestAnimationFrame(drawFrames);
+      drawTimer = window.setTimeout(() => drawFrames(performance.now()), 120);
     }
   }
 
   function drawFrames(now) {
+    cancelAnimationFrame(animationFrame);
+    clearTimeout(drawTimer);
     animationFrame = 0;
     if (reducedMotion.matches || requestedFrame <= 0) return;
 
-    const elapsed = lastTick ? Math.min(38, Math.max(0, now - lastTick)) : 16;
-    lastTick = now;
+    const elapsed = lastTick ? Math.min(36, Math.max(0, now - lastTick)) : 16;
     const distance = requestedFrame - currentFrame;
-    currentFrame = Math.abs(distance) < .42
+    const direction = Math.sign(distance);
+    const currentSheet = Math.floor(Math.round(currentFrame) / framesPerSheet);
+    const next = Math.abs(distance) < .42
       ? requestedFrame
-      : currentFrame + distance * (1 - Math.exp(-elapsed / 64));
+      : currentFrame + direction * Math.min(4, Math.abs(distance) * (1 - Math.exp(-elapsed / 65)));
 
-    const first = Math.floor(currentFrame);
-    const second = Math.min(first + 1, frameCount - 1);
-    const index = Math.floor(first / framesPerSheet);
-    const nextIndex = Math.floor(second / framesPerSheet);
-    const target = Math.floor(requestedFrame / framesPerSheet);
-    const settling = Math.abs(currentFrame - requestedFrame) < 7;
-    const guide = settling ? null : loadPreview();
-
-    // Favor the destination download during a long flick and retain nearby sheets for reverse scroll.
-    loadSheet(target);
-    const firstImage = loadSheet(index, settling);
-    const secondImage = nextIndex === index ? firstImage : loadSheet(nextIndex, settling);
+    // Cross an atlas boundary in order. Until the next sheet is ready,
+    // keep the last sharp frame on screen and resume from that position.
+    const candidate = direction > 0
+      ? Math.min(next, (currentSheet + 1) * framesPerSheet)
+      : direction < 0
+        ? Math.max(next, currentSheet * framesPerSheet - 1)
+        : next;
+    const frame = Math.round(candidate);
+    const index = Math.floor(frame / framesPerSheet);
+    const image = loadSheet(index);
+    if (direction) {
+      loadSheet(currentSheet + direction);
+      if (index !== currentSheet) loadSheet(index + direction);
+    }
     for (const [key, sheet] of sheets) {
-      if (key === target || Math.abs(key - index) <= 1) continue;
+      if (Math.abs(key - currentSheet) <= 1 || key === currentSheet + direction * 2) continue;
       if (!sheet.ready) sheet.image.removeAttribute('src');
       sheets.delete(key);
     }
 
-    if (firstImage && secondImage) {
-      const firstTile = first % framesPerSheet;
-      paintFrames(firstImage, secondImage, 'full-' + first, firstTile,
-        second % framesPerSheet, currentFrame - first, columns, canvas.width, canvas.height);
-      if (settling) {
-        if (firstTile >= 2) loadSheet(index + 1);
-        if (firstTile <= 3) loadSheet(index - 1);
-      }
-    } else {
-      const previewImage = guide || loadPreview();
-      if (previewImage) {
-        // The guide has one tile per four frames, with the final tile at reception-to-office end.
-        const position = currentFrame > 272 ? 68 + (currentFrame - 272) / 2 : currentFrame / 4;
-        const tile = Math.floor(position);
-        paintFrames(previewImage, previewImage, 'guide-' + tile, tile,
-          Math.min(69, tile + 1), position - tile, 8,
-          variant === 'mobile' ? 180 : 288, variant === 'mobile' ? 300 : 162);
-      }
+    if (!image) {
+      lastTick = 0;
+      return;
     }
 
-    if (currentFrame !== requestedFrame && (firstImage || guide || preview?.ready)) queueDraw();
+    currentFrame = candidate;
+    lastTick = now;
+    if (frame !== lastDraw) {
+      const tile = frame % framesPerSheet;
+      const x = tile % columns * canvas.width;
+      const y = Math.floor(tile / columns) * canvas.height;
+      context.drawImage(image, x, y, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+      lastDraw = frame;
+      stage.classList.add('film-ready');
+    }
+    if (currentFrame !== requestedFrame) queueDraw();
     else lastTick = 0;
-  }
-
-  function paintFrames(firstImage, secondImage, key, firstTile, secondTile, fraction, columns, width, height) {
-    const blend = Math.round(fraction * 8) / 8;
-    const view = key + ':' + blend;
-    if (view === lastDraw) return;
-    paintTile(firstImage, firstTile, columns, width, height);
-    if (blend > 0 && (firstImage !== secondImage || firstTile !== secondTile)) {
-      context.globalAlpha = blend;
-      paintTile(secondImage, secondTile, columns, width, height);
-      context.globalAlpha = 1;
-    }
-    lastDraw = view;
-    stage.classList.add('film-ready');
-  }
-
-  function paintTile(image, tile, tilesAcross, width, height) {
-    const x = tile % tilesAcross * width;
-    const y = Math.floor(tile / tilesAcross) * height;
-    context.drawImage(image, x, y, width, height, 0, 0, canvas.width, canvas.height);
   }
 
   function fadeCurve(value) {
@@ -515,6 +481,8 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
   }
 
   function onScroll() {
+    cancelAnimationFrame(scrollFrame);
+    clearTimeout(scrollTimer);
     scrollFrame = 0;
     const y = window.scrollY;
     let i = 0;
@@ -542,11 +510,12 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
   }
 
   function scheduleScroll() {
-    if (!scrollFrame) scrollFrame = requestAnimationFrame(onScroll);
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(onScroll);
+    scrollTimer = window.setTimeout(onScroll, 120);
   }
 
   function measure() {
-    if (scrollFrame) cancelAnimationFrame(scrollFrame);
     const y = window.scrollY;
     stageHeight = stage.offsetHeight || innerHeight;
     timingTop = timings.getBoundingClientRect().top + y;
@@ -563,14 +532,14 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
       }
       sheets.clear();
       cancelAnimationFrame(animationFrame);
+      clearTimeout(drawTimer);
       animationFrame = 0;
       stage.classList.remove('film-ready');
       variant = nextVariant;
       canvas.width = portrait.matches ? 480 : 960;
       canvas.height = portrait.matches ? 800 : 540;
-      lastDraw = '';
+      lastDraw = -1;
       lastTick = 0;
-      preview = undefined;
     }
     measure();
   }
@@ -698,7 +667,7 @@ launch.addEventListener('click', () => {
   if (firstVisit) {
     player.poster = document.querySelector('.film-poster').src;
     player.src = matchMedia('(max-width: 900px) and (pointer: coarse)').matches
-      ? './tour-v2/mobile-viewer.mp4'
+      ? './tour-v3/mobile-viewer.mp4'
       : walkthroughURL;
     player.load();
   } else movePlayer(0);
