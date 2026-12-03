@@ -1,0 +1,125 @@
+name: Review and publish clinic website
+on:
+  push:
+    branches: [staging]
+    paths: [release.txt]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: clinic-pages
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm production approval is configured
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/production" |
+            jq -e '.can_admins_bypass == false and any(.protection_rules[]?; .type == "required_reviewers" and (.reviewers | length > 0))'
+      - name: Package the approved homepage and staging preview
+        id: package
+        run: |
+          set -euo pipefail
+          preview="$RUNNER_TEMP/preview"
+          production="$RUNNER_TEMP/production"
+          mkdir -p "$preview/staging" "$production"
+          git archive origin/main | tar -x -C "$preview"
+          git archive "$GITHUB_SHA" | tar -x -C "$production"
+          test -s "$production/index.html"
+          test "$(cat "$production/CNAME")" = awkfamilyclinic.com
+          [[ "$(cat "$production/release.txt")" =~ ^[a-f0-9]{40}$ ]]
+          rm -rf "$preview/.github" "$production/.github"
+          cp -R "$production/." "$preview/staging/"
+          python3 - "$preview/staging/index.html" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          page = path.read_text()
+          assert '<head>' in page
+          path.write_text(page.replace('<head>', '<head>\n<meta name="robots" content="noindex, nofollow">', 1))
+          PY
+          printf '%s\n' "$GITHUB_SHA" > "$preview/staging/staging-release.txt"
+          cp -R "$preview/staging" "$production/"
+          approved=$(sha256sum "$preview/index.html" | cut -d' ' -f1)
+          echo "approved_homepage=$approved" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          name: staged-preview
+          path: ${{ runner.temp }}/preview
+          include-hidden-files: true
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          name: approved-candidate
+          path: ${{ runner.temp }}/production
+          include-hidden-files: true
+  preview:
+    needs: package
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: https://awkfamilyclinic.com/staging/
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Publish staging while preserving the approved homepage
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: staged-preview
+      - name: Verify staging and confirm the approved homepage stayed intact
+        env:
+          APPROVED_HOMEPAGE: ${{ needs.package.outputs.approved_homepage }}
+        run: |
+          for check in {1..20}; do
+            if [[ "$(curl -fsSL --max-time 12 "https://awkfamilyclinic.com/staging/staging-release.txt?check=$GITHUB_RUN_ID-$check" || true)" == "$GITHUB_SHA" ]]; then
+              actual=$(curl --compressed -fsSL --max-time 15 "https://awkfamilyclinic.com/?stage=$GITHUB_RUN_ID-$check" | sha256sum | cut -d' ' -f1)
+              [[ "$actual" == "$APPROVED_HOMEPAGE" ]]
+              echo "[Review this build on staging](https://awkfamilyclinic.com/staging/?release=$GITHUB_SHA)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 8
+          done
+          exit 1
+  production:
+    needs: preview
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://awkfamilyclinic.com/
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Confirm this is still the exact staging commit
+        run: |
+          [[ "$(git ls-remote --heads origin staging | cut -f1)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor origin/main "$GITHUB_SHA"
+      - name: Publish the approved candidate
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: approved-candidate
+      - name: Verify the live homepage and advance main
+        run: |
+          expected=$(git show "$GITHUB_SHA:index.html" | sha256sum | cut -d' ' -f1)
+          for check in {1..20}; do
+            actual=$(curl --compressed -fsSL --max-time 15 "https://awkfamilyclinic.com/?verify=$GITHUB_SHA-$check" | sha256sum | cut -d' ' -f1 || true)
+            if [[ "$actual" == "$expected" ]]; then
+              git push origin "$GITHUB_SHA:refs/heads/main"
+              exit 0
+            fi
+            sleep 8
+          done
+          exit 1
