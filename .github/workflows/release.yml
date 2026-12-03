@@ -13,6 +13,8 @@ jobs:
   package:
     if: github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
+    outputs:
+      approved_homepage: ${{ steps.package.outputs.approved_homepage }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -81,10 +83,11 @@ jobs:
         run: |
           for check in {1..20}; do
             if [[ "$(curl -fsSL --max-time 12 "https://awkfamilyclinic.com/staging/staging-release.txt?check=$GITHUB_RUN_ID-$check" || true)" == "$GITHUB_SHA" ]]; then
-              actual=$(curl --compressed -fsSL --max-time 15 "https://awkfamilyclinic.com/?stage=$GITHUB_RUN_ID-$check" | sha256sum | cut -d' ' -f1)
-              [[ "$actual" == "$APPROVED_HOMEPAGE" ]]
-              echo "[Review this build on staging](https://awkfamilyclinic.com/staging/?release=$GITHUB_SHA)" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
+              actual=$(curl --compressed -fsSL --max-time 15 "https://awkfamilyclinic.com/?stage=$GITHUB_RUN_ID-$check" | sha256sum | cut -d' ' -f1 || true)
+              if [[ "$actual" == "$APPROVED_HOMEPAGE" ]]; then
+                echo "[Review this build on staging](https://awkfamilyclinic.com/staging/?release=$GITHUB_SHA)" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
             fi
             sleep 8
           done
