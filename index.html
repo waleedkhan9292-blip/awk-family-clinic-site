@@ -278,8 +278,10 @@ dialog::backdrop{background:#241522c9}body:has(dialog[open]){overflow:hidden}
 <section class="scene" id="visit" data-label="Visit the clinic"><div class="section-copy">
 <p class="label">Visit us</p><h2>Find the clinic</h2>
 <address>Block C, PCSIR Staff Colony<br>Lahore, 54770, Pakistan</address>
-<iframe class="map" loading="lazy" title="Google Map showing AWK Family Clinic in Lahore" referrerpolicy="strict-origin-when-cross-origin" src="https://maps.google.com/maps?q=31.4305282,74.2857614&amp;z=17&amp;output=embed"></iframe>
-<div class="actions"><a class="cta" href="https://www.google.com/maps/dir/?api=1&amp;destination=31.4305282%2C74.2857614">Get Directions</a></div>
+<template id="clinic-map-template"><iframe class="map" loading="lazy" title="Google Map showing AWK Family Clinic in Lahore" referrerpolicy="strict-origin-when-cross-origin" src="https://maps.google.com/maps?q=31.4305282,74.2857614&amp;z=17&amp;output=embed"></iframe></template>
+
+<div class="actions"><a class="cta" href="https://www.google.com/maps/dir/?api=1&amp;destination=31.4305282%2C74.2857614">Get Directions</a><button class="cta outline" type="button" id="toggle-map" aria-controls="clinic-map" aria-expanded="false" hidden>Show map</button></div>
+<div id="clinic-map" hidden></div>
 </div></section>
 <section class="scene" id="book" data-label="Clinic reception"><div class="section-copy">
 <p class="label">Book now</p><h2>Request an appointment</h2>
@@ -327,6 +329,7 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
 (() => {
   const canvas = document.querySelector('#clinic-frames');
   const stage = canvas.closest('.film-stage');
+  const poster = stage.querySelector('.film-poster');
   const context = canvas.getContext('2d', {alpha:false});
   const sections = Array.from(document.querySelectorAll('.scene'));
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -357,17 +360,29 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
   let currentFrame = 0;
   let lastTick = 0;
   let lastDraw = -1;
+  let warmTimer = 0;
 
-  function loadSheet(index) {
+  function loadSheet(index, priority = 'low') {
     if (index < 0 || index >= Math.ceil(frameCount / framesPerSheet)) return null;
     const existing = sheets.get(index);
-    if (existing) return existing.ready ? existing.image : null;
+    if (existing) {
+      if (!existing.ready && priority === 'high') existing.image.fetchPriority = 'high';
+      return existing.ready ? existing.image : null;
+    }
 
     const image = new Image();
     image.decoding = 'async';
+    image.fetchPriority = priority;
     const sheet = {image, ready:false};
     sheets.set(index, sheet);
-    image.onload = () => {
+    image.onload = async () => {
+      if (image.decode) {
+        try {
+          await image.decode();
+        } catch {
+          // Some browsers reject decoding hints even when the image can be drawn.
+        }
+      }
       if (sheets.get(index) !== sheet) return;
       sheet.ready = true;
       queueDraw();
@@ -379,8 +394,27 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
         if (sheets.get(index) === sheet) sheets.delete(index);
       }, 1500);
     };
-    image.src = './tour-v3/' + variant + '-' + index + '.webp';
+    const revision = variant === 'mobile' && index < 2 ? '?v=687cb65a98' : '';
+    image.src = './tour-v3/' + variant + '-' + index + '.webp' + revision;
     return null;
+  }
+
+  function scheduleOpeningSheets() {
+    clearTimeout(warmTimer);
+    if (!poster.complete || !poster.naturalWidth || reducedMotion.matches || navigator.connection?.saveData) return;
+
+    const wantedPoster = poster.currentSrc;
+    const wantedVariant = variant;
+    const afterPoster = poster.decode ? poster.decode().catch(() => {}) : Promise.resolve();
+    afterPoster.then(() => {
+      if (wantedPoster !== poster.currentSrc || wantedVariant !== variant) return;
+      clearTimeout(warmTimer);
+      warmTimer = window.setTimeout(() => {
+        if (window.scrollY > 0 || reducedMotion.matches || wantedVariant !== variant) return;
+        loadSheet(0);
+        loadSheet(1);
+      }, 220);
+    });
   }
 
   function queueDraw() {
@@ -413,10 +447,12 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
         : next;
     const frame = Math.round(candidate);
     const index = Math.floor(frame / framesPerSheet);
-    const image = loadSheet(index);
+    const image = loadSheet(index, 'high');
     if (direction) {
       loadSheet(currentSheet + direction);
-      if (index !== currentSheet) loadSheet(index + direction);
+      const farEnoughToBuffer = Math.abs(distance) >= framesPerSheet;
+      if (farEnoughToBuffer || index !== currentSheet) loadSheet(currentSheet + direction * 2);
+      if (currentSheet > 0) loadSheet(currentSheet - 1);
     }
     for (const [key, sheet] of sheets) {
       if (Math.abs(key - currentSheet) <= 1 || key === currentSheet + direction * 2) continue;
@@ -527,6 +563,7 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
   function configure() {
     const nextVariant = portrait.matches ? 'mobile' : 'desktop';
     if (variant !== nextVariant || reducedMotion.matches) {
+      clearTimeout(warmTimer);
       for (const sheet of sheets.values()) {
         if (!sheet.ready) sheet.image.removeAttribute('src');
       }
@@ -542,8 +579,10 @@ const walkthroughURL = './clinic-walkthrough-c47007c2cd.mp4';
       lastTick = 0;
     }
     measure();
+    scheduleOpeningSheets();
   }
 
+  poster.addEventListener('load', scheduleOpeningSheets);
   window.addEventListener('scroll', scheduleScroll, {passive:true});
   window.addEventListener('resize', measure);
   window.addEventListener('pageshow', measure);
@@ -603,6 +642,20 @@ document.addEventListener('keydown', event => {
   }
 });
 matchMedia('(max-width:820px)').addEventListener('change', () => setMenu(false));
+
+const mapToggle = document.getElementById('toggle-map');
+const mapPanel = document.getElementById('clinic-map');
+mapToggle.hidden = false;
+mapToggle.addEventListener('click', () => {
+  const showMap = mapPanel.hidden;
+  if (showMap && !mapPanel.firstElementChild) {
+    const map = document.getElementById('clinic-map-template');
+    mapPanel.append(map.content.cloneNode(true));
+  }
+  mapPanel.hidden = !showMap;
+  mapToggle.setAttribute('aria-expanded', String(showMap));
+  mapToggle.textContent = showMap ? 'Hide map' : 'Show map';
+});
 
 const bookingDialog = document.querySelector('#booking-dialog');
 const careDialog = document.querySelector('#care-dialog');
